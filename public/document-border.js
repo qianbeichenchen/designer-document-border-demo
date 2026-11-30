@@ -115,7 +115,13 @@
       paintInnerBorders(ctx,x,y,w,h,this.edges,this.innerBorders,zoom)
       paintBorders(ctx, x, y, w, h, this.edges, zoom, axisSizes)
     }
-    toJSON() { return { typeName: this.typeName, edges: copy(this.edges), originalText: this.originalText, originalPadding: this.originalPadding, innerBorders: copy(this.innerBorders) } }
+    toTextJSON() {
+      // Text.toJSON() 也会枚举自定义字段；只保留当前 Text 状态，避免递归嵌套边框配置。
+      const { edges, originalText, originalPadding, innerBorders, ...text } = super.toJSON()
+      text.typeName = new S.CellTypes.Text().toJSON().typeName
+      return text
+    }
+    toJSON() { return { typeName: this.typeName, edges: copy(this.edges), originalText: this.toTextJSON(), originalPadding: this.originalPadding, innerBorders: copy(this.innerBorders) } }
     fromJSON(data) {
       if (data.originalText) super.fromJSON(data.originalText)
       this.typeName = 'DocumentBorderCellType'
@@ -303,7 +309,7 @@
       }
       const isCustom = oldType instanceof DocumentBorderCellType
       const originalPadding = isCustom ? oldType.originalPadding : sheet.getCell(cell.row,cell.col).cellPadding()
-      const originalText = isCustom ? oldType.originalText : oldType?.toJSON()
+      const originalText = isCustom ? oldType.toTextJSON() : oldType?.toJSON()
       if (Object.keys(edges).length) {
         sheet.setCellType(cell.row,cell.col,new DocumentBorderCellType(edges,originalText,originalPadding,innerBorders))
         for (const side of sides) sheet.getCell(cell.row,cell.col)[nativeProperty[side]](new S.LineBorder('#000000',S.LineStyle.empty))
@@ -321,8 +327,12 @@
     }
   }
 
-  function install(designer) {
-    const spread = designer.getWorkbook()
+  const installedDesigners = new WeakSet()
+  const installedWorkbooks = new WeakSet()
+  let templateInstalled = false
+
+  function registerCommand(spread) {
+    if (installedWorkbooks.has(spread)) return
     spread.commandManager().register('documentBorder', {
       canUndo: true,
       execute(workbook, options, isUndo) {
@@ -335,6 +345,11 @@
         return true
       }
     })
+    installedWorkbooks.add(spread)
+  }
+
+  function installTemplate() {
+    if (templateInstalled) return
     D.Designer.RegisterComponent('DocumentBorderEditor', DocumentBorderEditor)
     const name = D.TemplateNames.FormatDialogTemplate
     const template = D.getTemplate(name)
@@ -352,23 +367,46 @@
     }
     if (!addEditor(template.content)) throw new Error('当前 Designer 模板未包含 BorderEditor。')
     template.buttons = template.buttons || [{ text: '确定', buttonType: 'Ok' }, { text: '取消', buttonType: 'Cancel' }]
-    const ok = template.buttons.find(button => button.buttonType === 'Ok')
-    ok.click = (data, close) => {
-      const option = data.documentBorderOption
-      let changes
-      const sheet = spread.getActiveSheet()
-      if (option && option.type !== 'keep') {
-        try { changes = collectChanges(sheet,sheet.getSelections(),option) }
-        catch (error) { D.showMessageBox(error.message, '公文边框', D.MessageBoxIcon.warning); return }
-      }
-      close(true)
-      // 原格式命令在对话框 Promise 完成后应用原生格式；下一任务再叠加公文边框。
-      if (changes?.length) setTimeout(() => {
-        spread.commandManager().execute({ cmd: 'documentBorder', sheetName: sheet.name(), changes })
-        console.log('公文边框已应用', { type: option.type, cells: changes.length })
-      },0)
-    }
     D.registerTemplate(name,template)
+    templateInstalled = true
+  }
+
+  function install(designer) {
+    if (installedDesigners.has(designer)) return
+    // 19.2.3 的原生格式命令绕过公开 showDialog()，汇入此实例的内部入口。
+    // 仅在此处适配；升级 Designer 时需重新验证，不能用全局“当前实例”推断来源。
+    const core = designer._designerCore
+    if (typeof core?._showDialog !== 'function') throw new Error('当前 Designer 版本不支持本示例的多实例弹窗适配。')
+    registerCommand(designer.getWorkbook())
+    installTemplate()
+    const showDialog = core._showDialog
+    core._showDialog = function (template, bindingData, ...args) {
+      const name = D.TemplateNames.FormatDialogTemplate
+      if (template !== name && template?.templateName !== name) return showDialog.call(this,template,bindingData,...args)
+      // 每次打开都建立独立模板和回调，固定来源工作簿、工作表与选区。
+      const dialogTemplate = typeof template === 'string' ? D.getTemplate(name) : { ...template, buttons: template.buttons.map(button => ({ ...button })) }
+      const spread = designer.getWorkbook()
+      registerCommand(spread)
+      const sheet = spread.getActiveSheet()
+      const ranges = sheet.getSelections().map(range => new S.Range(range.row,range.col,range.rowCount,range.colCount))
+      const ok = dialogTemplate.buttons.find(button => button.buttonType === 'Ok')
+      ok.click = (data, close) => {
+        const option = data.documentBorderOption
+        let changes
+        if (option && option.type !== 'keep') {
+          try { changes = collectChanges(sheet,ranges,option) }
+          catch (error) { D.showMessageBox(error.message, '公文边框', D.MessageBoxIcon.warning); return }
+        }
+        close(true)
+        // 原格式命令在对话框 Promise 完成后应用原生格式；下一任务再叠加公文边框。
+        if (changes?.length) setTimeout(() => {
+          spread.commandManager().execute({ cmd: 'documentBorder', sheetName: sheet.name(), changes })
+          console.log('公文边框已应用', { type: option.type, cells: changes.length })
+        },0)
+      }
+      return showDialog.call(this,dialogTemplate,bindingData,...args)
+    }
+    installedDesigners.add(designer)
   }
 
   function toPlainJSON(workbook) {
