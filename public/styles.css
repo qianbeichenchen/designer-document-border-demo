@@ -1,0 +1,14 @@
+html, body { width: 100%; height: 100%; margin: 0; font: 14px "Microsoft YaHei", sans-serif; }
+body { display: flex; flex-direction: column; }
+nav { display: flex; gap: 8px; padding: 8px 12px; background: #f4f6f8; border-bottom: 1px solid #ddd; }
+nav button { padding: 5px 12px; cursor: pointer; }
+#designer { flex: 1; min-height: 0; }
+.document-border-editor { border-top: 1px solid #ddd; padding: 12px 0 0; margin-top: 12px; }
+.document-border-editor h3 { font-size: 14px; margin: 0 0 10px; }
+.document-border-layout { display: flex; align-items: center; gap: 26px; }
+.document-border-controls { display: grid; gap: 9px; min-width: 255px; }
+.document-border-controls label { display: flex; align-items: center; gap: 7px; }
+.document-border-controls select { min-width: 155px; padding: 4px; }
+.document-border-sides { display: flex; gap: 10px; }
+.document-border-editor canvas { width: 220px; height: 88px; background: white; border: 1px solid #ddd; }
+.document-border-editor p { margin: 8px 0 0; font-size: 12px; color: #666; }

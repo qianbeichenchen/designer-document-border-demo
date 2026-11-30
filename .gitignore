@@ -1,0 +1,10 @@
+node_modules/
+.tools/
+output/
+test-results/
+*.log
+.env
+.env.*
+*.pem
+*.key
+local-license.js
