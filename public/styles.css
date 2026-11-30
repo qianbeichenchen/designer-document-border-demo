@@ -1,6 +1,6 @@
 html, body { width: 100%; height: 100%; margin: 0; font: 14px "Microsoft YaHei", sans-serif; }
 body { display: flex; flex-direction: column; }
-nav { display: flex; gap: 8px; padding: 8px 12px; background: #f4f6f8; border-bottom: 1px solid #ddd; }
+nav { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; background: #f4f6f8; border-bottom: 1px solid #ddd; }
 nav button { padding: 5px 12px; cursor: pointer; }
 #designer { flex: 1; min-height: 0; }
 .document-border-editor { border-top: 1px solid #ddd; padding: 12px 0 0; margin-top: 12px; }
@@ -12,3 +12,5 @@ nav button { padding: 5px 12px; cursor: pointer; }
 .document-border-sides { display: flex; gap: 10px; }
 .document-border-editor canvas { width: 220px; height: 88px; background: white; border: 1px solid #ddd; }
 .document-border-editor p { margin: 8px 0 0; font-size: 12px; color: #666; }
+@font-face { font-family: "Document Demo Sans SC"; src: url("./fonts/DocumentDemoSansSC-Regular.ttf") format("truetype"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Document Demo Sans SC"; src: url("./fonts/DocumentDemoSansSC-Bold.ttf") format("truetype"); font-weight: 700; font-display: swap; }

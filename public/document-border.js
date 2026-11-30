@@ -12,9 +12,39 @@
   const nativeProperty = { top: 'borderTop', bottom: 'borderBottom', left: 'borderLeft', right: 'borderRight' }
   const copy = value => JSON.parse(JSON.stringify(value))
 
+  // 接近公文外框的原生分隔线在内容侧收口，避免穿过双线/三线间隙。
+  function paintInnerBorders(ctx,x,y,w,h,edges,borders,zoom) {
+    const inset = side => edges[side] ? 10*zoom : 0
+    const dash = {3:[4,2],4:[1,2],7:[1,2],8:[5,3],9:[5,2,1,2],10:[5,2,1,2],11:[5,2,1,2,1,2],12:[5,2,1,2,1,2],13:[5,2,1,2]}
+    ctx.save()
+    for (const side of sides) {
+      const border=borders[side]
+      if (!border?.style || edges[side]) continue
+      const horizontal=side==='top'||side==='bottom'
+      const from=horizontal ? x+inset('left') : y+inset('top')
+      const to=horizontal ? x+w-inset('right') : y+h-inset('bottom')
+      if (to<=from) continue
+      const width=([2,8,10,12].includes(border.style)?2:border.style===5?3:1)*zoom
+      ctx.strokeStyle=border.color||'#000000'
+      ctx.lineWidth=width
+      ctx.setLineDash((dash[border.style]||[]).map(n=>n*zoom))
+      const base=side==='top'?y:side==='bottom'?y+h:side==='left'?x:x+w
+      const sign=side==='bottom'||side==='right'?-1:1
+      for (const offset of border.style===6?[0.5,2.5]:[width/(2*zoom)]) {
+        const cross=base+sign*offset*zoom
+        ctx.beginPath()
+        if(horizontal){ctx.moveTo(from,cross);ctx.lineTo(to,cross)}
+        else {ctx.moveTo(cross,from);ctx.lineTo(cross,to)}
+        ctx.stroke()
+      }
+    }
+    ctx.restore()
+  }
+
   // 每一条线向单元格内部绘制；两边同时存在时用斜角相接，避免黑色方块。
-  function paintBorders(ctx, x, y, w, h, edges, zoom = 1) {
-    const scale = Math.max(0.1, Math.min(zoom, (w - 2) / 18, (h - 2) / 18))
+  function paintBorders(ctx, x, y, w, h, edges, zoom = 1, axisSizes) {
+    if (w <= 0 || h <= 0) return
+    const scale = Math.max(0.01, Math.min(zoom, (w - 1) / 20, (h - 1) / 20))
     ctx.save()
     ctx.beginPath()
     ctx.rect(x, y, w, h)
@@ -23,6 +53,17 @@
       const edge = edges[side]
       const pattern = edge && patterns[edge.type]
       if (!pattern) continue
+      const sizes = axisSizes?.[side === 'top' || side === 'bottom' ? 'columns' : 'rows'] || [1]
+      const total = sizes.reduce((sum,size) => sum+size,0) || 1
+      const position = index => sizes.slice(0,index).reduce((sum,size) => sum+size,0) / total
+      const segments = edge.segments || [[0,sizes.length]]
+      ctx.save()
+      ctx.beginPath()
+      for (const [start,end] of segments) {
+        if (side === 'top' || side === 'bottom') ctx.rect(x+position(start)*w,y,(position(end)-position(start))*w,h)
+        else ctx.rect(x,y+position(start)*h,w,(position(end)-position(start))*h)
+      }
+      ctx.clip()
       let offset = 1
       ctx.fillStyle = edge.color
       for (const width of pattern.widths) {
@@ -43,28 +84,45 @@
         ctx.fill()
         offset += width + pattern.gap
       }
+      ctx.restore()
     }
     ctx.restore()
   }
 
   class DocumentBorderCellType extends S.CellTypes.Text {
-    constructor(edges = {}, originalText, originalPadding) {
+    constructor(edges = {}, originalText, originalPadding, innerBorders = {}) {
       super(originalText?.editorType)
+      if (originalText) super.fromJSON(originalText)
       this.typeName = 'DocumentBorderCellType'
       this.edges = copy(edges)
       this.originalText = originalText
       this.originalPadding = originalPadding
+      this.innerBorders = copy(innerBorders)
     }
     paint(ctx, value, x, y, w, h, style, context) {
       super.paint(ctx, value, x, y, w, h, style, context)
       const zoom = context?.isPrinting ? (context.printZoomFactor || 1) : (context?.sheet?.zoom() || 1)
-      paintBorders(ctx, x, y, w, h, this.edges, zoom)
+      let axisSizes
+      if (context?.sheet) {
+        const sheet = context.sheet
+        const span = sheet.getSpan(context.row,context.col)
+        const row = span?.row ?? context.row, col = span?.col ?? context.col
+        axisSizes = {
+          rows: Array.from({length:span?.rowCount || 1},(_,i) => sheet.getRowHeight(row+i)),
+          columns: Array.from({length:span?.colCount || 1},(_,i) => sheet.getColumnWidth(col+i))
+        }
+      }
+      paintInnerBorders(ctx,x,y,w,h,this.edges,this.innerBorders,zoom)
+      paintBorders(ctx, x, y, w, h, this.edges, zoom, axisSizes)
     }
-    toJSON() { return { typeName: this.typeName, edges: copy(this.edges), originalText: this.originalText, originalPadding: this.originalPadding } }
+    toJSON() { return { typeName: this.typeName, edges: copy(this.edges), originalText: this.originalText, originalPadding: this.originalPadding, innerBorders: copy(this.innerBorders) } }
     fromJSON(data) {
+      if (data.originalText) super.fromJSON(data.originalText)
+      this.typeName = 'DocumentBorderCellType'
       this.edges = copy(data.edges || {})
       this.originalText = data.originalText
       this.originalPadding = data.originalPadding
+      this.innerBorders = copy(data.innerBorders || {})
     }
   }
 
@@ -96,6 +154,15 @@
     onMounted(host) {
       this.onChange = () => { this.refreshPreview(); this.raiseValueChanged() }
       host.addEventListener('change', this.onChange)
+      // Designer 的 Enter 提交与按钮原生键盘 click 会重复关闭同一对话框。
+      this.dialog = host.closest('[role="dialog"]')
+      this.onDialogKey = event => {
+        if (event.key !== 'Enter' || !event.target.closest('.gc-designer-dialog-button')) return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        event.target.closest('.gc-designer-dialog-button').click()
+      }
+      this.dialog?.addEventListener('keydown',this.onDialogKey,true)
       this.refreshPreview()
     }
     onValueChanged(previous, next, host) {
@@ -127,7 +194,10 @@
       paintBorders(ctx, 10, 10, 200, 68, edges)
       ctx.restore()
     }
-    onDestroy(host) { host.removeEventListener('change', this.onChange) }
+    onDestroy(host) {
+      host.removeEventListener('change', this.onChange)
+      this.dialog?.removeEventListener('keydown',this.onDialogKey,true)
+    }
   }
 
   function collectChanges(sheet, ranges, option) {
@@ -169,13 +239,29 @@
         const matches = { top: cell.row === r0, bottom: cell.row+cell.rowCount === r1, left: cell.col === c0, right: cell.col+cell.colCount === c1 }
         for (const side of sides) {
           if (!option.sides[side] || !matches[side]) continue
-          cell.changes[side] = option.type === 'none' ? null : { type: option.type, color: option.color }
+          const length = side === 'top' || side === 'bottom' ? cell.colCount : cell.rowCount
+          cell.changes[side] = option.type === 'none' ? null : { type: option.type, color: option.color, segments: [[0,length]] }
           // 一条共享边只有一个绘制者；同步清理邻格反向的公文边框。
           for (let index = 0; index < (side === 'top' || side === 'bottom' ? cell.colCount : cell.rowCount); index++) {
             const nr = side === 'top' ? cell.row-1 : side === 'bottom' ? cell.row+cell.rowCount : cell.row+index
             const nc = side === 'left' ? cell.col-1 : side === 'right' ? cell.col+cell.colCount : cell.col+index
             const neighbor = cellAt(nr,nc)
-            if (neighbor) neighbor.changes[opposite[side]] = null
+            if (neighbor) {
+              const otherSide = opposite[side]
+              const existing = neighbor.changes[otherSide] === undefined
+                ? sheet.getCellType(neighbor.row,neighbor.col)?.edges?.[otherSide]
+                : neighbor.changes[otherSide]
+              if (existing) {
+                const horizontal = side === 'top' || side === 'bottom'
+                const from = horizontal ? nc-neighbor.col : nr-neighbor.row
+                const count = horizontal ? neighbor.colCount : neighbor.rowCount
+                const segments = (existing.segments || [[0,count]]).flatMap(([a,b]) => {
+                  if (from >= b || from+1 <= a) return [[a,b]]
+                  return [...(a < from ? [[a,from]] : []),...(b > from+1 ? [[from+1,b]] : [])]
+                })
+                neighbor.changes[otherSide] = segments.length ? { ...existing, segments } : null
+              }
+            }
           }
         }
       }
@@ -195,11 +281,18 @@
     for (const cell of changes) {
       const oldType = sheet.getCellType(cell.row,cell.col)
       const edges = oldType instanceof DocumentBorderCellType ? copy(oldType.edges) : {}
+      const innerBorders = oldType instanceof DocumentBorderCellType ? copy(oldType.innerBorders) : {}
+      const style = sheet.getActualStyle(cell.row,cell.col)
+      for (const side of sides) {
+        const border=style[nativeProperty[side]]
+        if (border?.style) innerBorders[side]={color:border.color,style:border.style}
+      }
       for (const [side, edge] of Object.entries(cell.changes)) {
         if (edge) edges[side] = edge
         else delete edges[side]
         // 新公文边框取代同一边的原生边框，清除操作不碰原生边框。
         if (edge) {
+          delete innerBorders[side]
           sheet.getCell(cell.row,cell.col)[nativeProperty[side]](null)
           for (let index = 0; index < (side === 'top' || side === 'bottom' ? cell.colCount : cell.rowCount); index++) {
             const nr = side === 'top' ? cell.row-1 : side === 'bottom' ? cell.row+cell.rowCount : cell.row+index
@@ -212,7 +305,8 @@
       const originalPadding = isCustom ? oldType.originalPadding : sheet.getCell(cell.row,cell.col).cellPadding()
       const originalText = isCustom ? oldType.originalText : oldType?.toJSON()
       if (Object.keys(edges).length) {
-        sheet.setCellType(cell.row,cell.col,new DocumentBorderCellType(edges,originalText,originalPadding))
+        sheet.setCellType(cell.row,cell.col,new DocumentBorderCellType(edges,originalText,originalPadding,innerBorders))
+        for (const side of sides) sheet.getCell(cell.row,cell.col)[nativeProperty[side]](new S.LineBorder('#000000',S.LineStyle.empty))
         // 多重线位于单元格内部，为文字留出空间；清除后恢复原内边距。
         const parts = String(originalPadding || '0').split(/\s+/).map(value => parseFloat(value) || 0)
         const padding = [parts[0],parts[1]??parts[0],parts[2]??parts[0],parts[3]??parts[1]??parts[0]]
@@ -222,6 +316,7 @@
         if (originalText) text.fromJSON(originalText)
         sheet.setCellType(cell.row,cell.col,text)
         sheet.getCell(cell.row,cell.col).cellPadding(originalPadding)
+        for (const [side,border] of Object.entries(innerBorders)) sheet.getCell(cell.row,cell.col)[nativeProperty[side]](new S.LineBorder(border.color,border.style))
       }
     }
   }
@@ -276,5 +371,22 @@
     D.registerTemplate(name,template)
   }
 
-  window.DocumentBorders = { install, DocumentBorderCellType, paintBorders, collectChanges, patterns }
+  function toPlainJSON(workbook) {
+    const json = workbook.toJSON()
+    function visit(value) {
+      if (!value || typeof value !== 'object') return
+      const type = value.cellType
+      if (type?.typeName === 'DocumentBorderCellType') {
+        value.cellType = type.originalText || { typeName: '1' }
+        if (type.originalPadding == null) delete value.cellPadding
+        else value.cellPadding = type.originalPadding
+        for (const [side,border] of Object.entries(type.innerBorders || {})) value[nativeProperty[side]] = border
+      }
+      Object.values(value).forEach(visit)
+    }
+    visit(json)
+    return json
+  }
+
+  window.DocumentBorders = { install, DocumentBorderCellType, paintBorders, collectChanges, patterns, toPlainJSON }
 })()
